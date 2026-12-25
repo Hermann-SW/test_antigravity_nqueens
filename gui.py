@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
-"""Dedicated desktop GUI for solving and inspecting N-Queens equivalence classes."""
+"""Dedicated Matplotlib desktop GUI for solving and inspecting N-Queens equivalence classes."""
 
 from __future__ import annotations
 
 import math
+import textwrap
 import threading
-import tkinter as tk
-from tkinter import messagebox, ttk
+from typing import Any
+
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.backend_bases import KeyEvent, MouseEvent
+from matplotlib.colors import to_rgb
+from matplotlib.figure import Figure
+from matplotlib.patches import FancyBboxPatch, Rectangle
+from matplotlib.widgets import Button, CheckButtons, RadioButtons, TextBox
 
 from display import format_duration
 from solvers import (
@@ -21,6 +31,8 @@ from solvers import (
     validate_solution,
 )
 
+SOLVER_NAMES: tuple[str, ...] = tuple(SOLVERS.keys())
+
 SOLVER_LABELS: dict[str, str] = {
     "backtracking": "Bitmask Backtracking (all & single)",
     "cpsat": "OR-Tools CP-SAT (all & single)",
@@ -31,6 +43,22 @@ SOLVER_LABELS: dict[str, str] = {
 TABS_PER_PAGE = 20
 DEFAULT_MAX_CLASSES = 500
 
+# Visual palette
+FIG_BG = "#F4F5F7"
+CARD_BG = "#FFFFFF"
+CARD_BORDER = "#CBD5E1"
+TEXT_PRIMARY = "#0F172A"
+TEXT_MUTED = "#475569"
+ACCENT = "#2563EB"
+ACCENT_HOVER = "#1D4ED8"
+BTN_BG = "#E2E8F0"
+BTN_HOVER = "#CBD5E1"
+BTN_DISABLED_BG = "#F1F5F9"
+BTN_DISABLED_FG = "#94A3B8"
+STATUS_VALID = "#15803D"
+STATUS_INVALID = "#B91C1C"
+STATUS_WARN = "#B45309"
+
 LIGHT_SQUARE = "#F0D9B5"
 DARK_SQUARE = "#B58863"
 LIGHT_ATTACK = "#F6E2A1"
@@ -40,6 +68,18 @@ QUEEN_LIGHT_BG = "#1E1E2E"
 QUEEN_DARK_BG = "#FFF8E7"
 BOARD_BG = "#2B2B2B"
 LABEL_FG = "#D8DEE9"
+TAB_ACTIVE_BG = "#2563EB"
+TAB_INACTIVE_BG = "#E2E8F0"
+
+_RGB_LIGHT = np.array(to_rgb(LIGHT_SQUARE), dtype=float)
+_RGB_DARK = np.array(to_rgb(DARK_SQUARE), dtype=float)
+_RGB_LIGHT_ATK = np.array(to_rgb(LIGHT_ATTACK), dtype=float)
+_RGB_DARK_ATK = np.array(to_rgb(DARK_ATTACK), dtype=float)
+_RGB_SELECTED = np.array(to_rgb(SELECTED_SQUARE), dtype=float)
+
+_NON_INTERACTIVE_BACKENDS = frozenset(
+    {"agg", "cairo", "pdf", "pgf", "ps", "svg", "template"}
+)
 
 
 def compute_attacked_squares(n: int, row: int, col: int) -> set[tuple[int, int]]:
@@ -70,153 +110,56 @@ def compute_page_slice(
     return start, end, total_pages
 
 
-class BoardCanvas(tk.Canvas):
-    """Interactive chessboard widget for a single N-Queens solution."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        *,
-        n: int,
-        solution: list[int] | None,
-        show_coords_var: tk.BooleanVar,
-        empty_message: str = "",
-    ) -> None:
-        super().__init__(master, bg=BOARD_BG, highlightthickness=0)
-        self.n = n
-        self.solution = solution
-        self.show_coords_var = show_coords_var
-        self.empty_message = empty_message
-        self._selected_queen: tuple[int, int] | None = None
-        self._board_origin = (0.0, 0.0)
-        self._cell_size = 0.0
-
-        self.bind("<Configure>", lambda _e: self.redraw())
-        self.bind("<Button-1>", self._on_click)
-
-    def _on_click(self, event: tk.Event[tk.Canvas]) -> None:
-        if self.solution is None or self._cell_size <= 0 or self.n > 80:
-            return
-        ox, oy = self._board_origin
-        col = int((event.x - ox) // self._cell_size)
-        row = int((event.y - oy) // self._cell_size)
-        if 0 <= row < self.n and 0 <= col < self.n and self.solution[row] == col:
-            if self._selected_queen == (row, col):
-                self._selected_queen = None
-            else:
-                self._selected_queen = (row, col)
-            self.redraw()
-        elif self._selected_queen is not None:
-            self._selected_queen = None
-            self.redraw()
-
-    def redraw(self) -> None:
-        self.delete("all")
-        width = self.winfo_width()
-        height = self.winfo_height()
-        if width <= 2 or height <= 2:
-            return
-
-        if self.solution is None:
-            self.create_text(
-                width / 2,
-                height / 2,
-                text=self.empty_message or f"No solution exists for n = {self.n}",
-                fill="#F0B429",
-                font=("Sans", 14, "bold"),
-                justify="center",
-            )
-            return
-
-        n = self.n
-        show_labels = self.show_coords_var.get() and n <= 40
-        margin = 30 if show_labels else 14
-        board_px = max(20, min(width, height) - 2 * margin)
-        cell = board_px / n
-        ox = (width - board_px) / 2
-        oy = (height - board_px) / 2
-        self._board_origin = (ox, oy)
-        self._cell_size = cell
-
-        if n > 80:
-            self.create_rectangle(
-                ox, oy, ox + board_px, oy + board_px, fill=LIGHT_SQUARE, outline="#555555"
-            )
-            dot_r = max(1.5, cell * 0.42)
-            for row, col in enumerate(self.solution):
-                cx = ox + (col + 0.5) * cell
-                cy = oy + (row + 0.5) * cell
-                self.create_oval(
-                    cx - dot_r,
-                    cy - dot_r,
-                    cx + dot_r,
-                    cy + dot_r,
-                    fill="#B42318",
-                    outline="",
-                )
-            return
-
-        attacked: set[tuple[int, int]] = set()
-        if self._selected_queen is not None:
-            attacked = compute_attacked_squares(n, *self._selected_queen)
-
-        outline_color = "" if n > 32 else "#7A5B3E"
-        for row in range(n):
-            y0 = oy + row * cell
-            y1 = y0 + cell
-            for col in range(n):
-                x0 = ox + col * cell
-                x1 = x0 + cell
-                is_light = (row + col) % 2 == 0
-                if self._selected_queen == (row, col):
-                    fill = SELECTED_SQUARE
-                elif (row, col) in attacked:
-                    fill = LIGHT_ATTACK if is_light else DARK_ATTACK
-                else:
-                    fill = LIGHT_SQUARE if is_light else DARK_SQUARE
-                self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline_color)
-
-        for row, col in enumerate(self.solution):
-            cx = ox + (col + 0.5) * cell
-            cy = oy + (row + 0.5) * cell
-            is_light = (row + col) % 2 == 0
-            if cell >= 16:
-                font_size = max(8, int(cell * 0.62))
-                fg = (
-                    "#FFFFFF"
-                    if self._selected_queen == (row, col)
-                    else (QUEEN_LIGHT_BG if is_light else QUEEN_DARK_BG)
-                )
-                self.create_text(
-                    cx,
-                    cy,
-                    text="♛",
-                    fill=fg,
-                    font=("DejaVu Sans", font_size),
-                )
-            else:
-                r = max(2.0, cell * 0.36)
-                self.create_oval(
-                    cx - r,
-                    cy - r,
-                    cx + r,
-                    cy + r,
-                    fill="#B42318",
-                    outline="#FFFFFF",
-                    width=1,
-                )
-
-        if show_labels:
-            label_font = ("Sans", max(7, min(10, int(cell * 0.32))))
-            for i in range(n):
-                cx = ox + (i + 0.5) * cell
-                cy = oy + (i + 0.5) * cell
-                self.create_text(cx, oy - 12, text=str(i), fill=LABEL_FG, font=label_font)
-                self.create_text(ox - 14, cy, text=str(i), fill=LABEL_FG, font=label_font)
+def _is_interactive_backend() -> bool:
+    return matplotlib.get_backend().lower() not in _NON_INTERACTIVE_BACKENDS
 
 
-class NQueensGUI(tk.Tk):
-    """Main Tkinter window showing one tab per D4 equivalence class."""
+def _style_card_axes(ax: Axes, title: str = "") -> None:
+    ax.set_facecolor(CARD_BG)
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_edgecolor(CARD_BORDER)
+        spine.set_linewidth(1.0)
+    if title:
+        ax.text(
+            0.035,
+            0.94,
+            title,
+            transform=ax.transAxes,
+            fontsize=9.5,
+            fontweight="bold",
+            color=TEXT_PRIMARY,
+            va="top",
+            ha="left",
+        )
+
+
+def _set_button_state(
+    btn: Button,
+    *,
+    enabled: bool,
+    primary: bool = False,
+) -> None:
+    btn.set_active(enabled)
+    if enabled:
+        bg = ACCENT if primary else BTN_BG
+        hover = ACCENT_HOVER if primary else BTN_HOVER
+        fg = "#FFFFFF" if primary else TEXT_PRIMARY
+    else:
+        bg = BTN_DISABLED_BG
+        hover = BTN_DISABLED_BG
+        fg = BTN_DISABLED_FG
+    btn.color = bg
+    btn.hovercolor = hover
+    btn.ax.set_facecolor(bg)
+    btn.label.set_color(fg)
+
+
+class NQueensGUI:
+    """Interactive Matplotlib window showing one tab per D4 equivalence class."""
 
     def __init__(
         self,
@@ -224,321 +167,527 @@ class NQueensGUI(tk.Tk):
         initial_n: int = 8,
         initial_solver: str = "backtracking",
         auto_solve: bool = True,
+        use_background_thread: bool | None = None,
     ) -> None:
-        super().__init__()
-        self.title("N-Queens Problem Solver — Fundamental Solutions")
-        self.geometry("1120x740")
-        self.minsize(860, 580)
-
         self._current_n: int = initial_n
+        self._solver_name: str = (
+            initial_solver if initial_solver in SOLVERS else "backtracking"
+        )
+        self._max_classes_text: str = str(DEFAULT_MAX_CLASSES)
+        self._show_coords: bool = True
+
         self._classes: list[EquivalenceClass] = []
         self._current_page: int = 0
-        self._tab_global_indices: list[int] = []
-        self._tab_canvases: dict[int, BoardCanvas] = {}
-        self._comparison_results: dict[str, SolveResult] = {}
-        self._busy = False
-        self._cancel_event: threading.Event | None = None
-        self._min_conflicts_run = 0
-        self._rebuilding_tabs = False
+        self._active_global_idx: int = 0
+        self._tab_bounds: list[tuple[float, float, int]] = []
+        self._selected_queen: tuple[int, int] | None = None
+        self._empty_message: str = ""
 
-        self._configure_style()
-        self._build_layout(initial_n=initial_n, initial_solver=initial_solver)
+        self._comparison_rows: list[tuple[str, str, str]] = []
+        self._comparison_results: dict[str, SolveResult] = {}
+        self._comparison_row_bounds: list[tuple[float, float, str]] = []
+        self._selected_comp_solver: str | None = None
+
+        self._status_text: str = "Ready"
+        self._status_color: str = TEXT_PRIMARY
+        self._unique_text: str = "—"
+        self._total_text: str = "—"
+        self._orbit_text: str = "—"
+        self._time_text: str = "—"
+        self._coords_text: str = "Click 'Find All Unique' to enumerate equivalence classes."
+
+        self._busy: bool = False
+        self._cancel_event: threading.Event | None = None
+        self._min_conflicts_run: int = 0
+        self._use_background_thread: bool = (
+            _is_interactive_backend()
+            if use_background_thread is None
+            else use_background_thread
+        )
+        self._pending_lock = threading.Lock()
+        self._pending_payload: tuple[str, Any] | None = None
+        self._poll_timer: Any | None = None
+
+        self._build_figure(initial_n=initial_n)
+        self._connect_events()
 
         if auto_solve:
-            self.after(50, self._on_find_all)
+            # Solve synchronously on startup so the initial window opens populated.
+            self._run_find_all_sync()
+        else:
+            self._render_all()
 
-    def _configure_style(self) -> None:
-        style = ttk.Style(self)
-        available = style.theme_names()
-        for preferred in ("clam", "alt", "default"):
-            if preferred in available:
-                style.theme_use(preferred)
-                break
+    def _build_figure(self, *, initial_n: int) -> None:
+        self.fig: Figure = plt.figure(figsize=(12.6, 7.8), dpi=100, facecolor=FIG_BG)
+        manager = self.fig.canvas.manager
+        if manager is not None:
+            manager.set_window_title("N-Queens Problem Solver — Fundamental Solutions")
 
-        style.configure("Subtle.TLabel", foreground="#555555", font=("Sans", 9))
-        style.configure("StatusValid.TLabel", foreground="#1B7F3A", font=("Sans", 10, "bold"))
-        style.configure("StatusInvalid.TLabel", foreground="#B42318", font=("Sans", 10, "bold"))
-        style.configure("StatusWarn.TLabel", foreground="#B54708", font=("Sans", 10, "bold"))
-        style.configure("TNotebook.Tab", padding=(8, 4))
-
-    def _build_layout(self, *, initial_n: int, initial_solver: str) -> None:
-        self.columnconfigure(0, weight=3)
-        self.columnconfigure(1, weight=1, minsize=330)
-        self.rowconfigure(0, weight=1)
-
-        # Left pane: navigation bar + per-equivalence-class tabbed notebook
-        left_frame = ttk.Frame(self, padding=(12, 12, 6, 12))
-        left_frame.grid(row=0, column=0, sticky="nsew")
-        left_frame.rowconfigure(1, weight=1)
-        left_frame.columnconfigure(0, weight=1)
-
-        nav_bar = ttk.Frame(left_frame)
-        nav_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        nav_bar.columnconfigure(2, weight=1)
-
-        self.prev_sol_btn = ttk.Button(
-            nav_bar, text="◀ Prev", width=8, command=lambda: self._step_solution(-1)
+        # --- Left pane: navigation bar ---
+        self.prev_sol_btn = Button(
+            self.fig.add_axes([0.025, 0.930, 0.070, 0.040]),
+            "◀ Prev",
+            color=BTN_BG,
+            hovercolor=BTN_HOVER,
         )
-        self.prev_sol_btn.grid(row=0, column=0, padx=(0, 4))
+        self.prev_sol_btn.label.set_fontsize(9)
+        self.prev_sol_btn.on_clicked(lambda _e: self._step_solution(-1))
 
-        self.next_sol_btn = ttk.Button(
-            nav_bar, text="Next ▶", width=8, command=lambda: self._step_solution(1)
+        self.next_sol_btn = Button(
+            self.fig.add_axes([0.101, 0.930, 0.070, 0.040]),
+            "Next ▶",
+            color=BTN_BG,
+            hovercolor=BTN_HOVER,
         )
-        self.next_sol_btn.grid(row=0, column=1, padx=(0, 8))
+        self.next_sol_btn.label.set_fontsize(9)
+        self.next_sol_btn.on_clicked(lambda _e: self._step_solution(1))
 
-        self.class_banner_label = ttk.Label(
-            nav_bar,
-            text="Ready — click 'Find All Unique' to enumerate equivalence classes.",
-            font=("Sans", 10, "bold"),
-        )
-        self.class_banner_label.grid(row=0, column=2, sticky="w")
-
-        self.page_bar = ttk.Frame(nav_bar)
-        self.page_bar.grid(row=0, column=3, sticky="e")
-
-        self.prev_page_btn = ttk.Button(
-            self.page_bar,
-            text="⟪ Page",
-            width=7,
-            command=lambda: self._change_page(-1),
-        )
-        self.prev_page_btn.grid(row=0, column=0, padx=(0, 4))
-
-        self.page_label = ttk.Label(self.page_bar, text="Page 1/1")
-        self.page_label.grid(row=0, column=1, padx=4)
-
-        self.next_page_btn = ttk.Button(
-            self.page_bar,
-            text="Page ⟫",
-            width=7,
-            command=lambda: self._change_page(1),
-        )
-        self.next_page_btn.grid(row=0, column=2, padx=(4, 0))
-        self.page_bar.grid_remove()
-
-        self.notebook = ttk.Notebook(left_frame)
-        self.notebook.grid(row=1, column=0, sticky="nsew")
-        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
-
-        self.hint_label = ttk.Label(
-            left_frame,
-            text="Tip: One tab per D4 equivalence class (rotations & reflections deduplicated). Click a queen to highlight attacks.",
-            style="Subtle.TLabel",
-        )
-        self.hint_label.grid(row=2, column=0, sticky="w", pady=(6, 0))
-
-        # Right pane: controls, summary, comparison, coordinates
-        sidebar = ttk.Frame(self, padding=(6, 12, 12, 12))
-        sidebar.grid(row=0, column=1, sticky="nsew")
-        sidebar.columnconfigure(0, weight=1)
-        sidebar.rowconfigure(3, weight=1)
-
-        controls = ttk.LabelFrame(sidebar, text="Configuration", padding=10)
-        controls.grid(row=0, column=0, sticky="ew")
-        controls.columnconfigure(1, weight=1)
-
-        ttk.Label(controls, text="Board size (n):").grid(
-            row=0, column=0, sticky="w", padx=(0, 8), pady=3
-        )
-        self.n_var = tk.StringVar(value=str(initial_n))
-        self.n_spin = ttk.Spinbox(
-            controls, from_=1, to=2000, textvariable=self.n_var, width=12
-        )
-        self.n_spin.grid(row=0, column=1, sticky="ew", pady=3)
-        self.n_spin.bind("<Return>", lambda _e: self._on_find_all())
-
-        ttk.Label(controls, text="Solver:").grid(
-            row=1, column=0, sticky="w", padx=(0, 8), pady=3
-        )
-        default_solver = initial_solver if initial_solver in SOLVERS else "backtracking"
-        self.solver_var = tk.StringVar(value=default_solver)
-        self.solver_combo = ttk.Combobox(
-            controls,
-            textvariable=self.solver_var,
-            values=list(SOLVERS.keys()),
-            state="readonly",
-        )
-        self.solver_combo.grid(row=1, column=1, sticky="ew", pady=3)
-
-        self.solver_desc = ttk.Label(
-            controls,
-            text=SOLVER_LABELS[default_solver],
-            style="Subtle.TLabel",
-        )
-        self.solver_desc.grid(row=2, column=1, sticky="w", pady=(0, 4))
-        self.solver_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda _e: self.solver_desc.config(
-                text=SOLVER_LABELS.get(self.solver_var.get(), "")
-            ),
+        self.banner_ax = self.fig.add_axes([0.178, 0.930, 0.295, 0.040])
+        self.banner_ax.set_facecolor(FIG_BG)
+        self.banner_ax.axis("off")
+        self.banner_text = self.banner_ax.text(
+            0.0,
+            0.5,
+            "Ready — click 'Find All Unique' to enumerate equivalence classes.",
+            transform=self.banner_ax.transAxes,
+            fontsize=10,
+            fontweight="bold",
+            color=TEXT_PRIMARY,
+            va="center",
+            ha="left",
         )
 
-        ttk.Label(controls, text="Max classes:").grid(
-            row=3, column=0, sticky="w", padx=(0, 8), pady=3
+        # Pagination controls (shown only when total_pages > 1)
+        self.prev_page_ax = self.fig.add_axes([0.478, 0.930, 0.056, 0.040])
+        self.prev_page_btn = Button(
+            self.prev_page_ax, "⟪ Page", color=BTN_BG, hovercolor=BTN_HOVER
         )
-        self.max_classes_var = tk.StringVar(value=str(DEFAULT_MAX_CLASSES))
-        self.max_classes_spin = ttk.Spinbox(
-            controls, from_=0, to=100000, textvariable=self.max_classes_var, width=12
+        self.prev_page_btn.label.set_fontsize(8.5)
+        self.prev_page_btn.on_clicked(lambda _e: self._change_page(-1))
+
+        self.page_label_ax = self.fig.add_axes([0.537, 0.930, 0.054, 0.040])
+        self.page_label_ax.set_facecolor(FIG_BG)
+        self.page_label_ax.axis("off")
+        self.page_label_text = self.page_label_ax.text(
+            0.5,
+            0.5,
+            "Page 1/1",
+            transform=self.page_label_ax.transAxes,
+            fontsize=8.5,
+            color=TEXT_MUTED,
+            va="center",
+            ha="center",
         )
-        self.max_classes_spin.grid(row=3, column=1, sticky="ew", pady=3)
-        ttk.Label(
-            controls, text="0 = unlimited (careful for n > 12)", style="Subtle.TLabel"
-        ).grid(row=4, column=1, sticky="w", pady=(0, 4))
 
-        self.show_coords_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            controls,
-            text="Show axis labels",
-            variable=self.show_coords_var,
-            command=self._redraw_active_canvas,
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 8))
-
-        btn_row1 = ttk.Frame(controls)
-        btn_row1.grid(row=6, column=0, columnspan=2, sticky="ew")
-        btn_row1.columnconfigure(0, weight=1)
-        btn_row1.columnconfigure(1, weight=1)
-
-        self.find_all_btn = ttk.Button(
-            btn_row1, text="Find All Unique", command=self._on_find_all
+        self.next_page_ax = self.fig.add_axes([0.594, 0.930, 0.056, 0.040])
+        self.next_page_btn = Button(
+            self.next_page_ax, "Page ⟫", color=BTN_BG, hovercolor=BTN_HOVER
         )
-        self.find_all_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.next_page_btn.label.set_fontsize(8.5)
+        self.next_page_btn.on_clicked(lambda _e: self._change_page(1))
 
-        self.solve_one_btn = ttk.Button(
-            btn_row1, text="Find One", command=self._on_solve_one
+        # --- Left pane: equivalence-class tab strip ---
+        self.tabs_ax = self.fig.add_axes([0.025, 0.874, 0.625, 0.046])
+        self.tabs_ax.set_facecolor(FIG_BG)
+        self.tabs_ax.set_xlim(0.0, 1.0)
+        self.tabs_ax.set_ylim(0.0, 1.0)
+        self.tabs_ax.axis("off")
+
+        # --- Left pane: dark board container + interactive chessboard axes ---
+        self.board_frame_ax = self.fig.add_axes([0.025, 0.062, 0.625, 0.806])
+        self.board_frame_ax.set_facecolor(BOARD_BG)
+        self.board_frame_ax.set_xticks([])
+        self.board_frame_ax.set_yticks([])
+        for spine in self.board_frame_ax.spines.values():
+            spine.set_edgecolor("#1F2937")
+            spine.set_linewidth(1.2)
+
+        self.board_ax = self.fig.add_axes([0.058, 0.092, 0.559, 0.742])
+        self.board_ax.set_facecolor(BOARD_BG)
+        self.board_ax.set_aspect("equal", adjustable="box")
+
+        # Bottom tip bar
+        self.hint_ax = self.fig.add_axes([0.025, 0.014, 0.625, 0.036])
+        self.hint_ax.set_facecolor(FIG_BG)
+        self.hint_ax.axis("off")
+        self.hint_ax.text(
+            0.0,
+            0.5,
+            "Tip: One tab per D4 equivalence class (rotations & reflections deduplicated). "
+            "Click a queen to highlight attacks • Use ← / → keys to step.",
+            transform=self.hint_ax.transAxes,
+            fontsize=8.5,
+            color=TEXT_MUTED,
+            va="center",
+            ha="left",
         )
-        self.solve_one_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        btn_row2 = ttk.Frame(controls)
-        btn_row2.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        btn_row2.columnconfigure(0, weight=1)
-        btn_row2.columnconfigure(1, weight=1)
+        # --- Right sidebar: 1. Configuration card ---
+        self.config_card_ax = self.fig.add_axes([0.668, 0.548, 0.310, 0.422])
+        _style_card_axes(self.config_card_ax, "Configuration")
 
-        self.compare_btn = ttk.Button(
-            btn_row2, text="Compare Solvers", command=self._on_compare_all
+        self.config_card_ax.text(
+            0.04, 0.84, "Board size (n):", fontsize=9, color=TEXT_PRIMARY, va="center"
         )
-        self.compare_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-
-        self.cancel_btn = ttk.Button(
-            btn_row2, text="Cancel", command=self._on_cancel, state="disabled"
+        self.config_card_ax.text(
+            0.04, 0.73, "Max classes:", fontsize=9, color=TEXT_PRIMARY, va="center"
         )
-        self.cancel_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-
-        # Status card
-        status_frame = ttk.LabelFrame(sidebar, text="Summary", padding=10)
-        status_frame.grid(row=1, column=0, sticky="ew", pady=(10, 0))
-        status_frame.columnconfigure(1, weight=1)
-
-        ttk.Label(status_frame, text="Status:").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.status_label = ttk.Label(status_frame, text="Ready")
-        self.status_label.grid(row=0, column=1, sticky="w")
-
-        ttk.Label(status_frame, text="Unique classes:").grid(
-            row=1, column=0, sticky="w", padx=(0, 8)
+        self.config_card_ax.text(
+            0.39,
+            0.665,
+            "0 = unlimited (careful for n > 12)",
+            fontsize=7.5,
+            color=TEXT_MUTED,
+            va="center",
         )
-        self.unique_label = ttk.Label(status_frame, text="—")
-        self.unique_label.grid(row=1, column=1, sticky="w")
-
-        ttk.Label(status_frame, text="Total solutions:").grid(
-            row=2, column=0, sticky="w", padx=(0, 8)
+        self.config_card_ax.text(
+            0.04, 0.59, "Solver:", fontsize=9, color=TEXT_PRIMARY, va="top"
         )
-        self.total_label = ttk.Label(status_frame, text="—")
-        self.total_label.grid(row=2, column=1, sticky="w")
-
-        ttk.Label(status_frame, text="Active orbit:").grid(
-            row=3, column=0, sticky="w", padx=(0, 8)
+        self.solver_desc_text = self.config_card_ax.text(
+            0.04,
+            0.345,
+            SOLVER_LABELS[self._solver_name],
+            fontsize=8,
+            color=TEXT_MUTED,
+            va="center",
         )
-        self.orbit_label = ttk.Label(status_frame, text="—")
-        self.orbit_label.grid(row=3, column=1, sticky="w")
 
-        ttk.Label(status_frame, text="Solver / Time:").grid(
-            row=4, column=0, sticky="w", padx=(0, 8)
+        n_box_ax = self.fig.add_axes([0.788, 0.885, 0.175, 0.033])
+        self.n_textbox = TextBox(
+            n_box_ax, "", initial=str(initial_n), color="#F8FAFC", hovercolor="#EFF6FF"
         )
-        self.time_label = ttk.Label(status_frame, text="—")
-        self.time_label.grid(row=4, column=1, sticky="w")
+        self.n_textbox.on_submit(lambda _txt: self._on_find_all())
 
-        # Comparison table
-        comp_frame = ttk.LabelFrame(sidebar, text="Solver Comparison (Single)", padding=8)
-        comp_frame.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        comp_frame.columnconfigure(0, weight=1)
+        max_box_ax = self.fig.add_axes([0.788, 0.840, 0.175, 0.033])
+        self.max_classes_textbox = TextBox(
+            max_box_ax,
+            "",
+            initial=self._max_classes_text,
+            color="#F8FAFC",
+            hovercolor="#EFF6FF",
+        )
+        self.max_classes_textbox.on_submit(lambda _txt: self._on_find_all())
 
-        self.comp_tree = ttk.Treeview(
-            comp_frame,
-            columns=("solver", "status", "time"),
-            show="headings",
-            height=4,
+        radio_ax = self.fig.add_axes([0.730, 0.708, 0.236, 0.106])
+        radio_ax.set_facecolor(CARD_BG)
+        for spine in radio_ax.spines.values():
+            spine.set_visible(False)
+        active_solver_idx = SOLVER_NAMES.index(self._solver_name)
+        self.solver_radio = RadioButtons(
+            radio_ax,
+            SOLVER_NAMES,
+            active=active_solver_idx,
+            activecolor=ACCENT,
         )
-        self.comp_tree.heading("solver", text="Solver")
-        self.comp_tree.heading("status", text="Status")
-        self.comp_tree.heading("time", text="Time")
-        self.comp_tree.column("solver", width=110, anchor="w")
-        self.comp_tree.column("status", width=80, anchor="center")
-        self.comp_tree.column("time", width=85, anchor="e")
-        self.comp_tree.grid(row=0, column=0, sticky="ew")
-        self.comp_tree.bind("<<TreeviewSelect>>", self._on_comparison_select)
+        for lbl in self.solver_radio.labels:
+            lbl.set_fontsize(8.5)
+            lbl.set_color(TEXT_PRIMARY)
+        self.solver_radio.on_clicked(self._on_solver_selected)
 
-        # Coordinates output
-        coords_frame = ttk.LabelFrame(
-            sidebar, text="Active Tab Coordinates (row, col)", padding=8
+        check_ax = self.fig.add_axes([0.678, 0.646, 0.285, 0.038])
+        check_ax.set_facecolor(CARD_BG)
+        for spine in check_ax.spines.values():
+            spine.set_visible(False)
+        self.coords_check = CheckButtons(
+            check_ax,
+            ["Show axis labels"],
+            [self._show_coords],
         )
-        coords_frame.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
-        coords_frame.rowconfigure(0, weight=1)
-        coords_frame.columnconfigure(0, weight=1)
+        for lbl in self.coords_check.labels:
+            lbl.set_fontsize(8.5)
+            lbl.set_color(TEXT_PRIMARY)
+        self.coords_check.on_clicked(self._on_toggle_coords)
 
-        self.coords_text = tk.Text(
-            coords_frame,
-            height=5,
-            wrap="word",
-            font=("Monospace", 9),
-            state="disabled",
+        self.find_all_btn = Button(
+            self.fig.add_axes([0.680, 0.602, 0.138, 0.036]),
+            "Find All Unique",
+            color=ACCENT,
+            hovercolor=ACCENT_HOVER,
         )
-        coords_scroll = ttk.Scrollbar(
-            coords_frame, orient="vertical", command=self.coords_text.yview
+        self.find_all_btn.label.set_fontsize(8.8)
+        self.find_all_btn.label.set_fontweight("bold")
+        self.find_all_btn.on_clicked(lambda _e: self._on_find_all())
+
+        self.solve_one_btn = Button(
+            self.fig.add_axes([0.828, 0.602, 0.138, 0.036]),
+            "Find One",
+            color=BTN_BG,
+            hovercolor=BTN_HOVER,
         )
-        self.coords_text.configure(yscrollcommand=coords_scroll.set)
-        self.coords_text.grid(row=0, column=0, sticky="nsew")
-        coords_scroll.grid(row=0, column=1, sticky="ns")
+        self.solve_one_btn.label.set_fontsize(8.8)
+        self.solve_one_btn.on_clicked(lambda _e: self._on_solve_one())
+
+        self.compare_btn = Button(
+            self.fig.add_axes([0.680, 0.558, 0.138, 0.036]),
+            "Compare Solvers",
+            color=BTN_BG,
+            hovercolor=BTN_HOVER,
+        )
+        self.compare_btn.label.set_fontsize(8.8)
+        self.compare_btn.on_clicked(lambda _e: self._on_compare_all())
+
+        self.cancel_btn = Button(
+            self.fig.add_axes([0.828, 0.558, 0.138, 0.036]),
+            "Cancel",
+            color=BTN_DISABLED_BG,
+            hovercolor=BTN_DISABLED_BG,
+        )
+        self.cancel_btn.label.set_fontsize(8.8)
+        self.cancel_btn.on_clicked(lambda _e: self._on_cancel())
+
+        # --- Right sidebar: 2. Summary card ---
+        self.summary_ax = self.fig.add_axes([0.668, 0.366, 0.310, 0.170])
+        _style_card_axes(self.summary_ax, "Summary")
+
+        # --- Right sidebar: 3. Solver comparison card ---
+        self.comp_ax = self.fig.add_axes([0.668, 0.190, 0.310, 0.164])
+        _style_card_axes(self.comp_ax, "Solver Comparison (Single)")
+
+        # --- Right sidebar: 4. Active tab coordinates card ---
+        self.coords_ax = self.fig.add_axes([0.668, 0.016, 0.310, 0.162])
+        _style_card_axes(self.coords_ax, "Active Tab Coordinates (row, col)")
+
+        self._update_button_states()
+
+    def _connect_events(self) -> None:
+        self.fig.canvas.mpl_connect("button_press_event", self._on_mouse_click)
+        self.fig.canvas.mpl_connect("key_press_event", self._on_key_press)
+        self.fig.canvas.mpl_connect("resize_event", self._on_resize)
+        self.fig.canvas.mpl_connect("close_event", self._on_close)
+
+    def _on_close(self, _event: Any) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+            self._poll_timer = None
+
+    def _on_resize(self, _event: Any) -> None:
+        self._render_board()
+        self.fig.canvas.draw_idle()
+
+    def _on_solver_selected(self, label: str | None) -> None:
+        if not label or label not in SOLVERS:
+            return
+        self._solver_name = label
+        self.solver_desc_text.set_text(SOLVER_LABELS.get(label, ""))
+        self.fig.canvas.draw_idle()
+
+    def _on_toggle_coords(self, _label: str | None) -> None:
+        self._show_coords = bool(self.coords_check.get_status()[0])
+        self._render_board()
+        self.fig.canvas.draw_idle()
+
+    def _on_key_press(self, event: KeyEvent) -> None:
+        if getattr(self.n_textbox, "capturekeystrokes", False) or getattr(
+            self.max_classes_textbox, "capturekeystrokes", False
+        ):
+            return
+        if event.key == "left":
+            self._step_solution(-1)
+        elif event.key == "right":
+            self._step_solution(1)
+        elif event.key == "pageup":
+            self._change_page(-1)
+        elif event.key == "pagedown":
+            self._change_page(1)
+
+    def _on_mouse_click(self, event: MouseEvent) -> None:
+        if event.button != 1 or event.inaxes is None:
+            return
+        if event.xdata is None or event.ydata is None:
+            return
+        toolbar = getattr(self.fig.canvas, "toolbar", None)
+        if toolbar is not None and getattr(toolbar, "mode", ""):
+            return
+
+        if event.inaxes is self.board_ax:
+            self._handle_board_click(event.xdata, event.ydata)
+        elif event.inaxes is self.tabs_ax:
+            self._handle_tab_click(event.xdata)
+        elif event.inaxes is self.comp_ax:
+            self._handle_comparison_click(event.ydata)
+
+    def _handle_board_click(self, xdata: float, ydata: float) -> None:
+        if not self._classes or self._current_n > 80:
+            return
+        solution = self._classes[self._active_global_idx].representative
+        col = int(math.floor(xdata + 0.5))
+        row = int(math.floor(ydata + 0.5))
+        if 0 <= row < self._current_n and 0 <= col < self._current_n and solution[row] == col:
+            if self._selected_queen == (row, col):
+                self._selected_queen = None
+            else:
+                self._selected_queen = (row, col)
+            self._render_board()
+            self.fig.canvas.draw_idle()
+        elif self._selected_queen is not None:
+            self._selected_queen = None
+            self._render_board()
+            self.fig.canvas.draw_idle()
+
+    def _handle_tab_click(self, xdata: float) -> None:
+        for x0, x1, global_idx in self._tab_bounds:
+            if x0 <= xdata <= x1:
+                if global_idx != self._active_global_idx:
+                    self._select_class(global_idx)
+                return
+
+    def _handle_comparison_click(self, ydata: float) -> None:
+        for y0, y1, solver_name in self._comparison_row_bounds:
+            if y0 <= ydata <= y1 and solver_name in self._comparison_results:
+                self._selected_comp_solver = solver_name
+                self._display_single_result(self._comparison_results[solver_name])
+                return
+
+    # --- Parsing & validation ---
 
     def _parse_n(self) -> int | None:
-        raw = self.n_var.get().strip()
+        raw = self.n_textbox.text.strip()
         try:
             n = int(raw)
         except ValueError:
-            messagebox.showerror("Invalid Input", f"'{raw}' is not a valid integer.")
+            self._set_status(f"Invalid n: '{raw}' is not an integer", STATUS_INVALID)
             return None
         if n < 1:
-            messagebox.showerror("Invalid Input", "Board size n must be at least 1.")
+            self._set_status("Board size n must be >= 1", STATUS_INVALID)
             return None
         return n
 
     def _parse_max_classes(self) -> int | None:
-        raw = self.max_classes_var.get().strip()
+        raw = self.max_classes_textbox.text.strip()
         try:
             limit = int(raw)
         except ValueError:
-            messagebox.showerror("Invalid Input", f"Max classes '{raw}' is not an integer.")
+            self._set_status(f"Invalid max classes: '{raw}'", STATUS_INVALID)
             return -1
         if limit < 0:
-            messagebox.showerror("Invalid Input", "Max classes must be >= 0 (0 = unlimited).")
+            self._set_status("Max classes must be >= 0 (0 = unlimited)", STATUS_INVALID)
             return -1
         return None if limit == 0 else limit
 
+    def _set_status(self, message: str, color: str = TEXT_PRIMARY) -> None:
+        self._status_text = message
+        self._status_color = color
+        self._render_summary()
+        self.fig.canvas.draw_idle()
+
+    def _update_button_states(self) -> None:
+        _set_button_state(self.find_all_btn, enabled=not self._busy, primary=True)
+        _set_button_state(self.solve_one_btn, enabled=not self._busy)
+        _set_button_state(self.compare_btn, enabled=not self._busy)
+        _set_button_state(
+            self.cancel_btn,
+            enabled=self._busy and self._cancel_event is not None,
+        )
+
+        total = len(self._classes)
+        has_classes = total > 0 and not self._busy
+        _set_button_state(
+            self.prev_sol_btn,
+            enabled=has_classes and self._active_global_idx > 0,
+        )
+        _set_button_state(
+            self.next_sol_btn,
+            enabled=has_classes and self._active_global_idx < total - 1,
+        )
+
+        _, _, total_pages = compute_page_slice(total, self._current_page, TABS_PER_PAGE)
+        show_pages = total_pages > 1
+        self.prev_page_ax.set_visible(show_pages)
+        self.page_label_ax.set_visible(show_pages)
+        self.next_page_ax.set_visible(show_pages)
+        if show_pages:
+            self.page_label_text.set_text(
+                f"Page {self._current_page + 1}/{total_pages}"
+            )
+            _set_button_state(
+                self.prev_page_btn,
+                enabled=not self._busy and self._current_page > 0,
+            )
+            _set_button_state(
+                self.next_page_btn,
+                enabled=not self._busy and self._current_page < total_pages - 1,
+            )
+
     def _set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
-        state = "disabled" if busy else "normal"
-        self.find_all_btn.config(state=state)
-        self.solve_one_btn.config(state=state)
-        self.compare_btn.config(state=state)
-        self.n_spin.config(state=state)
-        self.max_classes_spin.config(state=state)
-        self.solver_combo.config(state="disabled" if busy else "readonly")
-        self.cancel_btn.config(state="normal" if busy else "disabled")
         if busy and message:
-            self.status_label.config(text=message, style="TLabel")
+            self._status_text = message
+            self._status_color = TEXT_MUTED
+        self._update_button_states()
+        self._render_summary()
+        self.fig.canvas.draw_idle()
+
+    # --- Background worker polling (main-thread safe for all Matplotlib backends) ---
+
+    def _start_worker(self, kind: str, target: Any) -> None:
+        if not self._use_background_thread:
+            payload = target()
+            self._dispatch_payload(kind, payload)
+            return
+
+        with self._pending_lock:
+            self._pending_payload = None
+
+        def worker() -> None:
+            result = target()
+            with self._pending_lock:
+                self._pending_payload = (kind, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        if self._poll_timer is None:
+            self._poll_timer = self.fig.canvas.new_timer(interval=50)
+            self._poll_timer.add_callback(self._poll_worker)
+        self._poll_timer.start()
+
+    def _poll_worker(self) -> None:
+        with self._pending_lock:
+            payload = self._pending_payload
+            self._pending_payload = None
+
+        if payload is None:
+            return
+
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+
+        kind, data = payload
+        self._dispatch_payload(kind, data)
+
+    def _dispatch_payload(self, kind: str, data: Any) -> None:
+        if kind == "all":
+            self._handle_all_complete(data)
+        elif kind == "single":
+            self._handle_single_complete(data)
+        elif kind == "compare":
+            results, skipped = data
+            self._handle_compare_complete(results, skipped)
+
+    # --- Actions ---
 
     def _on_cancel(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
-            self.status_label.config(text="Cancelling...", style="StatusWarn.TLabel")
+            self._set_status("Cancelling...", STATUS_WARN)
+
+    def _run_find_all_sync(self) -> None:
+        n = self._parse_n()
+        if n is None:
+            return
+        max_classes = self._parse_max_classes()
+        if max_classes == -1:
+            return
+        solver_name = (
+            self._solver_name
+            if self._solver_name in ALL_SOLUTIONS_SOLVERS
+            else "backtracking"
+        )
+        result = run_all_fundamental_solutions(
+            n, solver=solver_name, max_classes=max_classes
+        )
+        self._handle_all_complete(result)
 
     def _on_find_all(self) -> None:
         if self._busy:
@@ -550,68 +699,65 @@ class NQueensGUI(tk.Tk):
         if max_classes == -1:
             return
 
-        selected = self.solver_var.get()
-        solver_name = selected if selected in ALL_SOLUTIONS_SOLVERS else "backtracking"
-
-        self._cancel_event = threading.Event()
-        cancel_event = self._cancel_event
-        self._set_busy(True, f"Finding equivalence classes for n={n} ({solver_name})...")
-
-        def worker() -> None:
-            result = run_all_fundamental_solutions(
+        solver_name = (
+            self._solver_name
+            if self._solver_name in ALL_SOLUTIONS_SOLVERS
+            else "backtracking"
+        )
+        cancel_event = threading.Event()
+        self._cancel_event = cancel_event
+        self._set_busy(True, f"Finding classes for n={n} ({solver_name})...")
+        self._start_worker(
+            "all",
+            lambda: run_all_fundamental_solutions(
                 n,
                 solver=solver_name,
                 max_classes=max_classes,
                 cancel_event=cancel_event,
-            )
-            self.after(0, lambda: self._handle_all_complete(result))
-
-        threading.Thread(target=worker, daemon=True).start()
+            ),
+        )
 
     def _handle_all_complete(self, result: AllSolutionsResult) -> None:
         self._cancel_event = None
-        self._set_busy(False)
+        self._busy = False
         self._current_n = result.n
         self._classes = result.classes
         self._current_page = 0
+        self._active_global_idx = 0
+        self._selected_queen = None
+        self._selected_comp_solver = None
 
-        self.time_label.config(
-            text=f"{result.solver} • {format_duration(result.elapsed_seconds)}"
-        )
+        self._time_text = f"{result.solver} • {format_duration(result.elapsed_seconds)}"
 
         if not result.classes:
-            self.status_label.config(
-                text=f"No solution exists for n = {result.n}",
-                style="StatusWarn.TLabel",
-            )
-            self.unique_label.config(text="0")
-            self.total_label.config(text="0")
-            self.orbit_label.config(text="—")
-            self._show_empty_tab(
+            self._status_text = f"No solution exists for n = {result.n}"
+            self._status_color = STATUS_WARN
+            self._unique_text = "0"
+            self._total_text = "0"
+            self._orbit_text = "—"
+            self._empty_message = (
                 f"No solution exists for n = {result.n}\n"
                 "(N-Queens is unsolvable for n = 2 and n = 3)"
             )
-            self._set_coords_text("No valid placement exists.")
+            self._coords_text = "No valid placement exists."
+            self._render_all()
             return
 
         if result.cancelled:
-            self.status_label.config(
-                text="Cancelled (partial results)", style="StatusWarn.TLabel"
-            )
+            self._status_text = "Cancelled (partial results)"
+            self._status_color = STATUS_WARN
         elif result.truncated:
-            self.status_label.config(
-                text=f"Capped at {result.fundamental_count} classes",
-                style="StatusWarn.TLabel",
-            )
+            self._status_text = f"Capped at {result.fundamental_count} classes"
+            self._status_color = STATUS_WARN
         else:
-            self.status_label.config(
-                text="All equivalence classes found", style="StatusValid.TLabel"
-            )
+            self._status_text = "All equivalence classes found"
+            self._status_color = STATUS_VALID
 
         suffix = "+" if (result.truncated or result.cancelled) else ""
-        self.unique_label.config(text=f"{result.fundamental_count}{suffix}")
-        self.total_label.config(text=f"{result.total_solutions}{suffix}")
-        self._rebuild_tabs(select_global_idx=0)
+        self._unique_text = f"{result.fundamental_count}{suffix}"
+        self._total_text = f"{result.total_solutions}{suffix}"
+        self._empty_message = ""
+        self._select_class(0)
 
     def _on_solve_one(self) -> None:
         if self._busy:
@@ -620,7 +766,7 @@ class NQueensGUI(tk.Tk):
         if n is None:
             return
 
-        solver_name = self.solver_var.get()
+        solver_name = self._solver_name
         seed = None
         if solver_name == "min-conflicts":
             self._min_conflicts_run += 1
@@ -628,50 +774,51 @@ class NQueensGUI(tk.Tk):
 
         self._cancel_event = None
         self._set_busy(True, f"Solving n={n} with {solver_name}...")
-
-        def worker() -> None:
-            result = run_solver(solver_name, n, seed=seed)
-            self.after(0, lambda: self._handle_single_complete(result))
-
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_worker(
+            "single",
+            lambda: run_solver(solver_name, n, seed=seed),
+        )
 
     def _handle_single_complete(self, result: SolveResult) -> None:
-        self._set_busy(False)
+        self._busy = False
+        self._selected_comp_solver = None
         self._display_single_result(result)
 
     def _display_single_result(self, result: SolveResult) -> None:
         self._current_n = result.n
-        self.time_label.config(
-            text=f"{result.solver} • {format_duration(result.elapsed_seconds)}"
-        )
+        self._selected_queen = None
+        self._time_text = f"{result.solver} • {format_duration(result.elapsed_seconds)}"
 
         if result.solution is None:
             self._classes = []
-            self.status_label.config(
-                text=f"No solution exists for n = {result.n}",
-                style="StatusWarn.TLabel",
-            )
-            self.unique_label.config(text="0")
-            self.total_label.config(text="0")
-            self.orbit_label.config(text="—")
-            self._show_empty_tab(f"No solution exists for n = {result.n}")
-            self._set_coords_text("No valid placement exists.")
+            self._status_text = f"No solution exists for n = {result.n}"
+            self._status_color = STATUS_WARN
+            self._unique_text = "0"
+            self._total_text = "0"
+            self._orbit_text = "—"
+            self._empty_message = f"No solution exists for n = {result.n}"
+            self._coords_text = "No valid placement exists."
+            self._render_all()
             return
 
         eq = equivalence_class_of(result.solution)
-        self._classes = [EquivalenceClass(representative=result.solution, orbit_size=eq.orbit_size)]
+        self._classes = [
+            EquivalenceClass(representative=result.solution, orbit_size=eq.orbit_size)
+        ]
         self._current_page = 0
+        self._active_global_idx = 0
 
-        status_text = (
-            f"Single solution verified ({result.n} queens)"
-            if result.valid
-            else "Invalid solution"
-        )
-        style = "StatusValid.TLabel" if result.valid else "StatusInvalid.TLabel"
-        self.status_label.config(text=status_text, style=style)
-        self.unique_label.config(text="1 (single mode)")
-        self.total_label.config(text=f"≥ {eq.orbit_size} (this class)")
-        self._rebuild_tabs(select_global_idx=0)
+        if result.valid:
+            self._status_text = f"Single solution verified ({result.n} queens)"
+            self._status_color = STATUS_VALID
+        else:
+            self._status_text = "Invalid solution"
+            self._status_color = STATUS_INVALID
+
+        self._unique_text = "1 (single mode)"
+        self._total_text = f"≥ {eq.orbit_size} (this class)"
+        self._empty_message = ""
+        self._select_class(0)
 
     def _on_compare_all(self) -> None:
         if self._busy:
@@ -683,7 +830,7 @@ class NQueensGUI(tk.Tk):
         self._cancel_event = None
         self._set_busy(True, f"Comparing solvers for n={n}...")
 
-        def worker() -> None:
+        def compare_worker() -> tuple[list[SolveResult], list[str]]:
             results: list[SolveResult] = []
             skipped: list[str] = []
             for solver_name in SOLVERS:
@@ -691,216 +838,447 @@ class NQueensGUI(tk.Tk):
                     skipped.append(solver_name)
                     continue
                 results.append(run_solver(solver_name, n))
-            self.after(0, lambda: self._handle_compare_complete(results, skipped))
+            return results, skipped
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_worker("compare", compare_worker)
 
     def _handle_compare_complete(
         self, results: list[SolveResult], skipped: list[str]
     ) -> None:
-        self._set_busy(False)
+        self._busy = False
         self._comparison_results.clear()
-        for item in self.comp_tree.get_children():
-            self.comp_tree.delete(item)
+        self._comparison_rows.clear()
 
         for res in results:
             self._comparison_results[res.solver] = res
-            status = "Valid" if res.valid else ("No sol" if res.solution is None else "Invalid")
-            self.comp_tree.insert(
-                "",
-                "end",
-                iid=res.solver,
-                values=(res.solver, status, format_duration(res.elapsed_seconds)),
+            status = (
+                "Valid"
+                if res.valid
+                else ("No sol" if res.solution is None else "Invalid")
+            )
+            self._comparison_rows.append(
+                (res.solver, status, format_duration(res.elapsed_seconds))
             )
         for name in skipped:
-            self.comp_tree.insert("", "end", values=(name, "Skipped (>32)", "—"))
+            self._comparison_rows.append((name, "Skipped (>32)", "—"))
 
         if results:
             preferred = next(
-                (r for r in results if r.solver == self.solver_var.get()),
+                (r for r in results if r.solver == self._solver_name),
                 results[0],
             )
+            self._selected_comp_solver = preferred.solver
             self._display_single_result(preferred)
+        else:
+            self._render_all()
 
-    def _on_comparison_select(self, _event: tk.Event[ttk.Treeview]) -> None:
-        selection = self.comp_tree.selection()
-        if not selection:
-            return
-        solver_name = selection[0]
-        if solver_name in self._comparison_results:
-            self._display_single_result(self._comparison_results[solver_name])
+    # --- Navigation ---
 
-    def _clear_notebook(self) -> None:
-        self._rebuilding_tabs = True
-        try:
-            for tab_id in self.notebook.tabs():
-                widget = self.nametowidget(tab_id)
-                self.notebook.forget(tab_id)
-                widget.destroy()
-            self._tab_global_indices.clear()
-            self._tab_canvases.clear()
-        finally:
-            self._rebuilding_tabs = False
-
-    def _show_empty_tab(self, message: str) -> None:
-        self._clear_notebook()
-        self.page_bar.grid_remove()
-        self.prev_sol_btn.config(state="disabled")
-        self.next_sol_btn.config(state="disabled")
-        self.class_banner_label.config(text=f"No solutions for n = {self._current_n}")
-
-        frame = ttk.Frame(self.notebook)
-        frame.rowconfigure(0, weight=1)
-        frame.columnconfigure(0, weight=1)
-        canvas = BoardCanvas(
-            frame,
-            n=self._current_n,
-            solution=None,
-            show_coords_var=self.show_coords_var,
-            empty_message=message,
-        )
-        canvas.grid(row=0, column=0, sticky="nsew")
-        self.notebook.add(frame, text="No Solution")
-        self.after(20, canvas.redraw)
-
-    def _rebuild_tabs(self, *, select_global_idx: int = 0) -> None:
-        self._clear_notebook()
+    def _select_class(self, global_idx: int) -> None:
         total = len(self._classes)
         if total == 0:
+            self._render_all()
             return
 
-        select_global_idx = max(0, min(select_global_idx, total - 1))
-        self._current_page = select_global_idx // TABS_PER_PAGE
-        start, end, total_pages = compute_page_slice(total, self._current_page, TABS_PER_PAGE)
+        global_idx = max(0, min(global_idx, total - 1))
+        self._active_global_idx = global_idx
+        self._current_page = global_idx // TABS_PER_PAGE
+        self._selected_queen = None
 
-        if total_pages > 1:
-            self.page_bar.grid()
-            self.page_label.config(text=f"Page {self._current_page + 1}/{total_pages}")
-            self.prev_page_btn.config(state="normal" if self._current_page > 0 else "disabled")
-            self.next_page_btn.config(
-                state="normal" if self._current_page < total_pages - 1 else "disabled"
-            )
-        else:
-            self.page_bar.grid_remove()
-
-        self._rebuilding_tabs = True
-        try:
-            for global_idx in range(start, end):
-                eq = self._classes[global_idx]
-                frame = ttk.Frame(self.notebook)
-                frame.rowconfigure(0, weight=1)
-                frame.columnconfigure(0, weight=1)
-                canvas = BoardCanvas(
-                    frame,
-                    n=self._current_n,
-                    solution=eq.representative,
-                    show_coords_var=self.show_coords_var,
-                )
-                canvas.grid(row=0, column=0, sticky="nsew")
-                self.notebook.add(frame, text=f"#{global_idx + 1}")
-                self._tab_global_indices.append(global_idx)
-                self._tab_canvases[global_idx] = canvas
-
-            local_idx = select_global_idx - start
-            self.notebook.select(local_idx)
-        finally:
-            self._rebuilding_tabs = False
-
-        self._update_active_class_info(select_global_idx)
-
-    def _on_tab_changed(self, _event: tk.Event[ttk.Notebook]) -> None:
-        if self._rebuilding_tabs or not self._tab_global_indices:
-            return
-        current_tab = self.notebook.select()
-        if not current_tab:
-            return
-        local_idx = self.notebook.index(current_tab)
-        if 0 <= local_idx < len(self._tab_global_indices):
-            global_idx = self._tab_global_indices[local_idx]
-            self._update_active_class_info(global_idx)
-
-    def _update_active_class_info(self, global_idx: int) -> None:
-        total = len(self._classes)
         eq = self._classes[global_idx]
-        is_valid = validate_solution(self._current_n, eq.representative)
-        badge = "Valid" if is_valid else "Invalid"
+        self._orbit_text = f"{eq.orbit_size} symmetric board(s)"
 
-        self.class_banner_label.config(
-            text=(
-                f"Class #{global_idx + 1} of {total}  •  "
-                f"Orbit size: {eq.orbit_size}  •  {badge}"
-            )
-        )
-        self.orbit_label.config(text=f"{eq.orbit_size} symmetric board(s)")
-        self.prev_sol_btn.config(state="normal" if global_idx > 0 else "disabled")
-        self.next_sol_btn.config(state="normal" if global_idx < total - 1 else "disabled")
+        coords = [f"({r}, {c})" for r, c in enumerate(eq.representative)]
+        if len(coords) > 24:
+            coords_str = ", ".join(coords[:24]) + f", ... ({len(coords)} total)"
+            vec_str = str(eq.representative[:24])[:-1] + ", ...]"
+        else:
+            coords_str = ", ".join(coords)
+            vec_str = str(eq.representative)
 
-        coords_str = ", ".join(f"({r}, {c})" for r, c in enumerate(eq.representative))
-        self._set_coords_text(
+        self._coords_text = (
             f"Class #{global_idx + 1} (orbit size {eq.orbit_size}):\n"
-            f"Positions:\n{coords_str}\n\n"
-            f"Column vector:\n{eq.representative}"
+            f"Positions: {coords_str}\n"
+            f"Vector: {vec_str}"
         )
-
-        canvas = self._tab_canvases.get(global_idx)
-        if canvas is not None:
-            canvas.after_idle(canvas.redraw)
+        self._render_all()
 
     def _step_solution(self, delta: int) -> None:
-        if not self._classes or not self._tab_global_indices:
+        if not self._classes or self._busy:
             return
-        local_idx = self.notebook.index(self.notebook.select())
-        current_global = self._tab_global_indices[local_idx]
-        target = max(0, min(len(self._classes) - 1, current_global + delta))
-        if target == current_global:
-            return
-
-        target_page = target // TABS_PER_PAGE
-        if target_page != self._current_page:
-            self._rebuild_tabs(select_global_idx=target)
-        else:
-            start = self._current_page * TABS_PER_PAGE
-            self.notebook.select(target - start)
+        target = max(0, min(len(self._classes) - 1, self._active_global_idx + delta))
+        if target != self._active_global_idx:
+            self._select_class(target)
 
     def _change_page(self, delta: int) -> None:
-        if not self._classes:
+        if not self._classes or self._busy:
             return
         total_pages = max(1, math.ceil(len(self._classes) / TABS_PER_PAGE))
         new_page = max(0, min(total_pages - 1, self._current_page + delta))
         if new_page != self._current_page:
-            self._rebuild_tabs(select_global_idx=new_page * TABS_PER_PAGE)
+            self._select_class(new_page * TABS_PER_PAGE)
 
-    def _redraw_active_canvas(self) -> None:
-        if not self._tab_global_indices:
-            return
-        current_tab = self.notebook.select()
-        if not current_tab:
-            return
-        local_idx = self.notebook.index(current_tab)
-        if 0 <= local_idx < len(self._tab_global_indices):
-            canvas = self._tab_canvases.get(self._tab_global_indices[local_idx])
-            if canvas is not None:
-                canvas.redraw()
+    # --- Rendering ---
 
-    def _set_coords_text(self, text: str) -> None:
-        self.coords_text.config(state="normal")
-        self.coords_text.delete("1.0", "end")
-        self.coords_text.insert("1.0", text)
-        self.coords_text.config(state="disabled")
+    def _render_all(self) -> None:
+        self._update_button_states()
+        self._render_banner()
+        self._render_tabs()
+        self._render_board()
+        self._render_summary()
+        self._render_comparison()
+        self._render_coords()
+        self.fig.canvas.draw_idle()
+
+    def _render_banner(self) -> None:
+        total = len(self._classes)
+        if total == 0:
+            self.banner_text.set_text(f"No solutions for n = {self._current_n}")
+            return
+        eq = self._classes[self._active_global_idx]
+        badge = "Valid" if validate_solution(self._current_n, eq.representative) else "Invalid"
+        self.banner_text.set_text(
+            f"n = {self._current_n}  •  Class #{self._active_global_idx + 1} of {total}  •  "
+            f"Orbit: {eq.orbit_size}  •  {badge}"
+        )
+
+    def _render_tabs(self) -> None:
+        ax = self.tabs_ax
+        ax.cla()
+        ax.set_facecolor(FIG_BG)
+        ax.set_xlim(0.0, 1.0)
+        ax.set_ylim(0.0, 1.0)
+        ax.axis("off")
+        self._tab_bounds.clear()
+
+        total = len(self._classes)
+        if total == 0:
+            patch = FancyBboxPatch(
+                (0.0, 0.08),
+                0.18,
+                0.82,
+                boxstyle="round,pad=0.0,rounding_size=0.015",
+                facecolor=TAB_INACTIVE_BG,
+                edgecolor=CARD_BORDER,
+                linewidth=0.9,
+            )
+            ax.add_patch(patch)
+            ax.text(
+                0.09,
+                0.49,
+                "No Solution",
+                fontsize=8.5,
+                color=TEXT_MUTED,
+                ha="center",
+                va="center",
+            )
+            return
+
+        start, end, _ = compute_page_slice(total, self._current_page, TABS_PER_PAGE)
+        count = end - start
+        gap = 0.005
+        max_tab_w = 0.092
+        tab_w = min(max_tab_w, (1.0 - gap * max(0, count - 1)) / max(1, count))
+        font_size = 8.5 if count <= 14 else 7.5
+
+        for offset, global_idx in enumerate(range(start, end)):
+            x0 = offset * (tab_w + gap)
+            x1 = x0 + tab_w
+            is_active = global_idx == self._active_global_idx
+            face = TAB_ACTIVE_BG if is_active else TAB_INACTIVE_BG
+            edge = ACCENT_HOVER if is_active else CARD_BORDER
+            fg = "#FFFFFF" if is_active else TEXT_PRIMARY
+
+            patch = FancyBboxPatch(
+                (x0, 0.06 if is_active else 0.12),
+                tab_w,
+                0.88 if is_active else 0.78,
+                boxstyle="round,pad=0.0,rounding_size=0.012",
+                facecolor=face,
+                edgecolor=edge,
+                linewidth=1.0,
+            )
+            ax.add_patch(patch)
+            ax.text(
+                (x0 + x1) / 2,
+                0.50,
+                f"#{global_idx + 1}",
+                fontsize=font_size,
+                fontweight="bold" if is_active else "normal",
+                color=fg,
+                ha="center",
+                va="center",
+            )
+            self._tab_bounds.append((x0, x1, global_idx))
+
+    def _render_board(self) -> None:
+        ax = self.board_ax
+        ax.cla()
+        ax.set_facecolor(BOARD_BG)
+        ax.set_aspect("equal", adjustable="box")
+
+        if not self._classes:
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.axis("off")
+            ax.text(
+                0.5,
+                0.5,
+                self._empty_message or f"No solution exists for n = {self._current_n}",
+                color="#F0B429",
+                fontsize=13,
+                fontweight="bold",
+                ha="center",
+                va="center",
+            )
+            return
+
+        n = self._current_n
+        solution = self._classes[self._active_global_idx].representative
+
+        if n > 80:
+            ax.add_patch(
+                Rectangle(
+                    (-0.5, -0.5),
+                    n,
+                    n,
+                    facecolor=LIGHT_SQUARE,
+                    edgecolor="#555555",
+                    linewidth=1.0,
+                )
+            )
+            rows = np.arange(n)
+            cols = np.array(solution)
+            marker_size = max(2.0, min(28.0, (220.0 / n) ** 2))
+            ax.scatter(cols, rows, s=marker_size, c="#B42318", edgecolors="none", zorder=3)
+            ax.set_xlim(-0.5, n - 0.5)
+            ax.set_ylim(n - 0.5, -0.5)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_edgecolor("#555555")
+            return
+
+        # Build (n, n, 3) chessboard RGB image
+        rows_idx, cols_idx = np.indices((n, n))
+        is_light = (rows_idx + cols_idx) % 2 == 0
+        board_rgb = np.where(is_light[..., None], _RGB_LIGHT, _RGB_DARK)
+
+        if self._selected_queen is not None:
+            sr, sc = self._selected_queen
+            attacked = compute_attacked_squares(n, sr, sc)
+            for ar, ac in attacked:
+                board_rgb[ar, ac] = _RGB_LIGHT_ATK if is_light[ar, ac] else _RGB_DARK_ATK
+            board_rgb[sr, sc] = _RGB_SELECTED
+
+        ax.imshow(
+            board_rgb,
+            origin="upper",
+            interpolation="nearest",
+            extent=(-0.5, n - 0.5, n - 0.5, -0.5),
+            zorder=1,
+        )
+        ax.set_xlim(-0.5, n - 0.5)
+        ax.set_ylim(n - 0.5, -0.5)
+
+        if n <= 32:
+            ax.set_xticks(np.arange(-0.5, n, 1.0), minor=True)
+            ax.set_yticks(np.arange(-0.5, n, 1.0), minor=True)
+            ax.grid(which="minor", color="#7A5B3E", linestyle="-", linewidth=0.75, zorder=2)
+            ax.tick_params(which="minor", bottom=False, left=False, top=False, right=False)
+
+        # Estimate cell size in points for crisp queen sizing
+        bbox = ax.get_window_extent()
+        cell_px = min(bbox.width, bbox.height) / max(1, n)
+        cell_pts = cell_px * 72.0 / self.fig.dpi
+
+        if cell_pts >= 12.0:
+            queen_fs = max(8.0, min(42.0, cell_pts * 0.62))
+            for row, col in enumerate(solution):
+                fg = (
+                    "#FFFFFF"
+                    if self._selected_queen == (row, col)
+                    else (QUEEN_LIGHT_BG if is_light[row, col] else QUEEN_DARK_BG)
+                )
+                ax.text(
+                    col,
+                    row,
+                    "♛",
+                    color=fg,
+                    fontsize=queen_fs,
+                    fontfamily="DejaVu Sans",
+                    ha="center",
+                    va="center",
+                    zorder=4,
+                )
+        else:
+            rows = np.arange(n)
+            cols = np.array(solution)
+            marker_size = max(10.0, (cell_pts * 0.65) ** 2)
+            ax.scatter(
+                cols,
+                rows,
+                s=marker_size,
+                c="#B42318",
+                edgecolors="#FFFFFF",
+                linewidths=0.6,
+                zorder=4,
+            )
+
+        show_labels = self._show_coords and n <= 40
+        if show_labels:
+            ticks = list(range(n))
+            label_fs = max(6.5, min(9.5, cell_pts * 0.30))
+            ax.set_xticks(ticks)
+            ax.set_yticks(ticks)
+            ax.xaxis.tick_top()
+            ax.tick_params(
+                axis="both",
+                which="major",
+                colors=LABEL_FG,
+                labelsize=label_fs,
+                length=0,
+                pad=4,
+            )
+        else:
+            ax.set_xticks([])
+            ax.set_yticks([])
+
+        for spine in ax.spines.values():
+            spine.set_edgecolor("#7A5B3E")
+            spine.set_linewidth(1.0)
+
+    def _render_summary(self) -> None:
+        ax = self.summary_ax
+        ax.cla()
+        _style_card_axes(ax, "Summary")
+
+        rows = [
+            ("Status:", self._status_text, self._status_color, True),
+            ("Unique classes:", self._unique_text, TEXT_PRIMARY, False),
+            ("Total solutions:", self._total_text, TEXT_PRIMARY, False),
+            ("Active orbit:", self._orbit_text, TEXT_PRIMARY, False),
+            ("Solver / Time:", self._time_text, TEXT_PRIMARY, False),
+        ]
+        y_positions = [0.74, 0.58, 0.42, 0.26, 0.10]
+        for (label, value, color, bold), y in zip(rows, y_positions):
+            ax.text(0.04, y, label, fontsize=8.3, color=TEXT_MUTED, va="center", ha="left")
+            ax.text(
+                0.38,
+                y,
+                value,
+                fontsize=8.3,
+                fontweight="bold" if bold else "normal",
+                color=color,
+                va="center",
+                ha="left",
+                clip_on=True,
+            )
+
+    def _render_comparison(self) -> None:
+        ax = self.comp_ax
+        ax.cla()
+        _style_card_axes(ax, "Solver Comparison (Single)")
+        self._comparison_row_bounds.clear()
+
+        if not self._comparison_rows:
+            ax.text(
+                0.5,
+                0.45,
+                "Click 'Compare Solvers' to benchmark\nand inspect each solver's solution.",
+                fontsize=8.3,
+                color=TEXT_MUTED,
+                ha="center",
+                va="center",
+            )
+            return
+
+        # Header
+        ax.text(0.04, 0.77, "Solver", fontsize=8, fontweight="bold", color=TEXT_MUTED, va="center")
+        ax.text(0.46, 0.77, "Status", fontsize=8, fontweight="bold", color=TEXT_MUTED, va="center")
+        ax.text(
+            0.96, 0.77, "Time", fontsize=8, fontweight="bold", color=TEXT_MUTED, va="center", ha="right"
+        )
+        ax.plot([0.03, 0.97], [0.70, 0.70], color=CARD_BORDER, linewidth=0.8)
+
+        row_h = 0.145
+        top_y = 0.68
+        for idx, (solver_name, status, elapsed) in enumerate(self._comparison_rows[:4]):
+            y1 = top_y - idx * row_h
+            y0 = y1 - row_h
+            ymid = (y0 + y1) / 2
+            is_selected = solver_name == self._selected_comp_solver
+
+            if is_selected:
+                ax.add_patch(
+                    Rectangle(
+                        (0.025, y0 + 0.01),
+                        0.95,
+                        row_h - 0.02,
+                        facecolor="#DBEAFE",
+                        edgecolor="none",
+                    )
+                )
+
+            status_color = (
+                STATUS_VALID
+                if status == "Valid"
+                else (STATUS_INVALID if status == "Invalid" else STATUS_WARN)
+            )
+            ax.text(0.04, ymid, solver_name, fontsize=8.2, color=TEXT_PRIMARY, va="center")
+            ax.text(0.46, ymid, status, fontsize=8.2, color=status_color, va="center")
+            ax.text(0.96, ymid, elapsed, fontsize=8.2, color=TEXT_PRIMARY, va="center", ha="right")
+            if solver_name in self._comparison_results:
+                self._comparison_row_bounds.append((y0, y1, solver_name))
+
+    def _render_coords(self) -> None:
+        ax = self.coords_ax
+        ax.cla()
+        _style_card_axes(ax, "Active Tab Coordinates (row, col)")
+
+        wrapped_lines: list[str] = []
+        for raw_line in self._coords_text.splitlines():
+            wrapped_lines.extend(textwrap.wrap(raw_line, width=42) or [""])
+        display_text = "\n".join(wrapped_lines[:7])
+
+        ax.text(
+            0.04,
+            0.79,
+            display_text,
+            fontsize=7.8,
+            fontfamily="monospace",
+            color=TEXT_PRIMARY,
+            va="top",
+            ha="left",
+            linespacing=1.35,
+            clip_on=True,
+        )
+
+    def show(self) -> None:
+        """Display the Matplotlib window and start its event loop."""
+        plt.show()
 
 
 def launch_gui(initial_n: int = 8, initial_solver: str = "backtracking") -> int:
-    """Launch the dedicated N-Queens desktop GUI."""
+    """Launch the dedicated Matplotlib N-Queens desktop GUI."""
+    backend = matplotlib.get_backend()
+    if not _is_interactive_backend():
+        print(
+            f"Could not open the GUI window (non-interactive Matplotlib backend '{backend}').\n"
+            "Make sure a graphical display is available, or run with --cli for console mode."
+        )
+        return 1
+
     try:
         app = NQueensGUI(initial_n=initial_n, initial_solver=initial_solver)
-    except tk.TclError as exc:
+        app.show()
+    except Exception as exc:
         print(
             f"Could not open the GUI window ({exc}).\n"
             "Make sure a graphical display is available, or run with --cli for console mode."
         )
         return 1
 
-    app.mainloop()
     return 0
 
 

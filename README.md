@@ -14,9 +14,9 @@ pip install -r requirements.txt
 
 Dependencies:
 - `ortools` (Google OR-Tools CP-SAT constraint solver)
+- `matplotlib` (desktop GUI, interactive chessboard rendering, and widgets)
 - `rich` (terminal chessboard and table rendering for `--cli` mode)
 - `pytest` (test suite)
-- `tkinter` (standard library desktop GUI toolkit; on Debian/Ubuntu install `python3-tk` if missing)
 
 ## Usage
 
@@ -33,10 +33,10 @@ python nqueens.py 9 --solver cpsat
 python gui.py
 ```
 
-GUI features:
+GUI features (powered by Matplotlib):
 - **One tab per equivalence class**: Deduplicates all 8 symmetries of the square ($D_4$ rotations and reflections), showing one canonical representative per class (e.g., 12 tabs for $n=8$ covering all 92 total solutions, 46 for $n=9$, 92 for $n=10$).
-- **Pagination & navigation**: Automatically paginates tabs (20 per page) for large counts so the window stays compact, with `◀ Prev` / `Next ▶` and page buttons.
-- **Interactive board inspection**: Click any queen to highlight its attacked row, column, and diagonals; view each class's symmetry orbit size and copyable coordinates.
+- **Pagination & navigation**: Automatically paginates tabs (20 per page) for large counts so the window stays compact, with `◀ Prev` / `Next ▶`, `⟪ Page` / `Page ⟫`, and keyboard shortcuts (`←`/`→`, `PageUp`/`PageDown`).
+- **Interactive board inspection**: Click any queen to highlight its attacked row, column, and diagonals; view each class's symmetry orbit size and queen coordinates; use the Matplotlib toolbar to zoom, pan, or save board images.
 - **Exact & heuristic solvers**: Enumerate all unique solutions via `backtracking` or Google OR-Tools `cpsat`, find a single solution for large `n` via `min-conflicts` or `explicit`, or compare solver timings.
 
 ### Console Mode (`--cli`)

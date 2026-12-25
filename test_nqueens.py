@@ -168,12 +168,86 @@ def test_gui_compute_page_slice() -> None:
     assert compute_page_slice(46, 99, per_page=20) == (40, 46, 3)
 
 
+def test_gui_does_not_depend_on_tkinter() -> None:
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path("gui.py").read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+
+    assert "matplotlib" in imported
+    assert "tkinter" not in imported
+
+
+def test_gui_matplotlib_workflow_and_interactions() -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from gui import NQueensGUI
+
+    app = NQueensGUI(
+        initial_n=8,
+        initial_solver="backtracking",
+        auto_solve=True,
+        use_background_thread=False,
+    )
+    try:
+        assert len(app._classes) == 12
+        assert app._active_global_idx == 0
+
+        # Step forward/backward across tabs
+        app._step_solution(1)
+        assert app._active_global_idx == 1
+        app._step_solution(-1)
+        assert app._active_global_idx == 0
+
+        # Click a queen to select it, then click again to deselect
+        q_col = app._classes[0].representative[0]
+        app._handle_board_click(float(q_col), 0.0)
+        assert app._selected_queen == (0, q_col)
+        app._handle_board_click(float(q_col), 0.0)
+        assert app._selected_queen is None
+
+        # Pagination for n=9 (46 equivalence classes -> 3 pages)
+        app.n_textbox.set_val("9")
+        app._on_find_all()
+        assert len(app._classes) == 46
+        assert app._current_page == 0
+        app._change_page(1)
+        assert app._current_page == 1
+        assert app._active_global_idx == 20
+
+        # Compare solvers and inspect a row
+        app._on_compare_all()
+        assert set(app._comparison_results.keys()) == set(SOLVERS.keys())
+        assert len(app._classes) == 1
+
+        # Unsolvable board (n=3)
+        app.n_textbox.set_val("3")
+        app._on_find_all()
+        assert app._classes == []
+    finally:
+        plt.close(app.fig)
+
+
 def test_gui_headless_fallback_or_launch(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tkinter as tk
+    import matplotlib
     from gui import launch_gui
 
-    def fail_init(*_args: object, **_kwargs: object) -> None:
-        raise tk.TclError("no display name and no $DISPLAY environment variable")
+    # Non-interactive backend (e.g. headless Agg) returns 1 cleanly
+    monkeypatch.setattr(matplotlib, "get_backend", lambda: "Agg")
+    assert launch_gui(initial_n=8) == 1
 
+    # Interactive backend whose window creation fails returns 1 cleanly
+    def fail_init(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("no graphical display available")
+
+    monkeypatch.setattr(matplotlib, "get_backend", lambda: "QtAgg")
     monkeypatch.setattr("gui.NQueensGUI", fail_init)
     assert launch_gui(initial_n=8) == 1
