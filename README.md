@@ -50,13 +50,14 @@ python nqueens.py 8 --cli --solver cpsat
 python nqueens.py 16 --cli --solver all --no-board
 ```
 
-## Screenshot of GUI
-
-<img width="1288" height="896" alt="Screenshot from 2026-12-26 15-17-48" src="https://github.com/user-attachments/assets/91970e4b-1508-4be5-95b2-4bd625c93d98" />
-
-
 ## Testing
 
 ```bash
 pytest
 ```
+
+## Screenshot of GUI
+
+<img width="1288" height="896" alt="Screenshot from 2026-12-26 15-17-48" src="https://github.com/user-attachments/assets/91970e4b-1508-4be5-95b2-4bd625c93d98" />
+
+
